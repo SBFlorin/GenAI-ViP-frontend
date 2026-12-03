@@ -1,0 +1,127 @@
+name: Verify public v1.0.0 (post-release)
+on:
+  push:
+    branches: [reviewer-v100-functional-verification]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: SBFlorin/GenAI-ViP-frontend
+          ref: v1.0.0
+          path: frontend
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Record environment
+        run: node --version && npm --version
+      - name: Clean install frontend v1.0.0
+        working-directory: frontend
+        run: npm ci
+      - name: Build frontend v1.0.0
+        working-directory: frontend
+        run: npm run build
+      - name: Confirm build artifact
+        run: test -s frontend/dist/index.html
+
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: SBFlorin/GenAI-ViP-backend
+          ref: v1.0.0
+          path: backend
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Record environment
+        run: node --version && npm --version
+      - name: Clean install backend v1.0.0
+        working-directory: backend
+        run: npm ci
+      - name: Run existing evaluator fixtures
+        working-directory: backend
+        run: node test_evaluator_study.js
+      - name: Prepare explicit mock provider for local route smoke
+        working-directory: backend
+        run: |
+          mkdir -p storage
+          cat > "$RUNNER_TEMP/ai-stub.cjs" <<'STUB'
+          'use strict';
+          const axios = require(process.cwd() + '/node_modules/axios');
+          const original = axios.post.bind(axios);
+          axios.post = async function(url, data, config) {
+            if (String(url).endsWith('/chat/completions')) return {
+              data: { model: 'MOCK-not-real-GPT', choices: [{message: {role:'assistant',content:'Nu, m-am lăsat după o problemă de sănătate. Uneori îmi mai vine să fumez.'}, finish_reason:'stop'}],
+                usage:{prompt_tokens:40, completion_tokens:23, total_tokens:63}}
+            };
+            if (String(url).endsWith('/embeddings')) return {
+              data: {model:'MOCK-embedding',data:[{embedding:Array(1536).fill(0)}],usage:{prompt_tokens:4,total_tokens:4}}
+            };
+            return original(url, data, config);
+          };
+          STUB
+      - name: Start backend with isolated SQLite
+        working-directory: backend
+        run: |
+          export PORT=3000 NODE_ENV=test
+          export JWT_SECRET="$(node -e "process.stdout.write(require('crypto').randomBytes(48).toString('hex'))")"
+          export OPENAI_API_KEY=SMOKE_TEST_DUMMY_NOT_REAL
+          export SQLITE_STORAGE=./storage/reviewer-ci.sqlite
+          export CORS_ORIGIN=http://localhost:5173
+          export NODE_OPTIONS="--require=$RUNNER_TEMP/ai-stub.cjs"
+          nohup node src/index.js > "$RUNNER_TEMP/backend-stdout.log" 2>&1 &
+          for i in $(seq 1 40); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/v1/auth/profile || true)
+            if [ "$code" = 401 ]; then
+              echo "Backend responsive (expected 401 for unauthenticated request)"
+              exit 0
+            fi
+            sleep 2
+          done
+          tail -50 "$RUNNER_TEMP/backend-stdout.log"
+          exit 1
+      - name: Exercise local authenticated text-chat and persistence (mock inference)
+        working-directory: backend
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {randomUUID} from 'node:crypto';
+          const root='http://127.0.0.1:3000/api/v1';
+          const username='reviewer_ci_' + process.env.GITHUB_RUN_ID;
+          async function call(path, method='GET', body=null, token=null) {
+            const response=await fetch(root+path,{method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(token?{Authorization:'Bearer '+token}:{})},body:body?JSON.stringify(body):undefined});
+            const raw=await response.text();
+            let out; try{out=JSON.parse(raw)}catch{out={responseText:raw.slice(0,200)}}
+            if (!response.ok) throw Error(method+' '+path+' HTTP '+response.status+': '+JSON.stringify(out).slice(0,500));
+            return out;
+          }
+          const password='D3m0!'+randomUUID(),email=username+'@example.test';
+          const reg=await call('/auth/register','POST',{email,username,password,firstName:'Synthetic',lastName:'Reviewer'});
+          assert.ok(reg.token);
+          const login=await call('/auth/login','POST',{email,password});
+          assert.ok(login.token);
+          const token=login.token;
+          const created=await call('/chat/conversations','POST',{title:'Release verification — synthetic case 2',metadata:{scenarioTitle:'Cazul nr. 2'}},token);
+          const id=created.conversation?.id; assert.ok(id);
+          const sent=await call('/chat/conversations/'+encodeURIComponent(id)+'/messages','POST',{content:'Bună ziua, domnule doctor. Fumați în prezent?'},token);
+          assert.equal(sent.assistantMessage?.role,'assistant');
+          assert.ok(sent.assistantMessage?.content?.trim());
+          const loaded=await call('/chat/conversations/'+encodeURIComponent(id),'GET',null,token);
+          const messages=loaded.conversation?.messages||[];
+          assert.ok(messages.some(m=>m.role==='user'&&m.content.includes('Fumați')));
+          assert.ok(messages.some(m=>m.role==='assistant'&&m.content===sent.assistantMessage.content));
+          console.log(JSON.stringify({version:'v1.0.0',provider:'LOCAL MOCK, NOT GPT-4o',register:'PASS',login:'PASS',createConversation:'PASS',generateText:'PASS (simulated)',retrievePersistedMessages:'PASS',storedMessages:messages.length}));
+          JS
