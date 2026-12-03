@@ -60,7 +60,7 @@ jobs:
           mkdir -p storage
           cat > "$RUNNER_TEMP/ai-stub.cjs" <<'STUB'
           'use strict';
-          const axios = require(process.cwd() + '/node_modules/axios');
+          const axios = require(require.resolve('axios', { paths: [process.cwd()] }));
           const original = axios.post.bind(axios);
           axios.post = async function(url, data, config) {
             if (String(url).endsWith('/chat/completions')) return {
