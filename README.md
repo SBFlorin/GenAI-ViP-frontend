@@ -65,7 +65,14 @@ This October 2026 source snapshot includes a voice interface, but not the later 
 
 Do not deploy against a shared production backend without reviewing authentication, Socket.IO conversation authorization, data protection, and secure transport. Never commit personal data or credentials. The software rights holder authorized public distribution of the released source code under the **MIT License** (see `LICENSE`). Separately licensed third-party assets, if any, remain governed by their own license terms.
 
-A clean frontend build was not executed while preparing this documentation.
+### Post-release functional verification (December 2026)
+
+The published `v1.0.0` frontend and backend tags were verified after release in a clean GitHub Actions environment (Ubuntu, Node.js 22, `npm ci`). Verification included a frontend production build with TypeScript checking, backend start-up using an isolated SQLite database, authenticated text-chat, and a three-turn interaction with the **live OpenAI API** (model `gpt-4o-2024-08-06` as returned by the API), including message persistence and retrieval. The [complete verification report](VERIFICATION_v1.0.0.md) contains exact commit identifiers, the public [successful live workflow](https://github.com/andreidr1/GenAI-ViP-v1.0.0-verification/actions/runs/47567772694), the test dialogue, and limits.
+
+This was a **post-release functional smoke test**, separate from the July–August 2026 research deployment. It does not evaluate dialogue quality, educational effectiveness, interactive browser rendering, or performance at scale.
+
+**Known limitation:** if the associated OpenAI account has exhausted its billing credit, this version may display a generic rate-limit message rather than the more specific insufficient-quota message. This does not affect a normally funded API account.
+
 
 ## Source provenance
 
